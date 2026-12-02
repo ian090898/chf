@@ -52,15 +52,29 @@ func SendAccountDebitRequest(
 
 	select {
 	case m := <-ue.AcctChan:
-		var cca charging_datatype.AccountDebitResponse
-		if errMarshal := m.Unmarshal(&cca); err != nil {
-			return nil, fmt.Errorf("failed to parse message from %v", errMarshal)
-		}
-
-		return &cca, nil
+		return decodeAccountDebitAnswer(m, ccr)
 	case <-time.After(5 * time.Second):
 		return nil, fmt.Errorf("timeout: no rate answer received")
 	}
+}
+
+func decodeAccountDebitAnswer(
+	m *diam.Message, ccr *charging_datatype.AccountDebitRequest,
+) (*charging_datatype.AccountDebitResponse, error) {
+	var cca charging_datatype.AccountDebitResponse
+	if err := m.Unmarshal(&cca); err != nil {
+		return nil, fmt.Errorf("decode account debit answer: %w", err)
+	}
+	// Older free5GC ABMF versions encode zero on successful replies.
+	if cca.ResultCode != diam.Success && cca.ResultCode != 0 {
+		return nil, fmt.Errorf("ABMF returned Diameter result code %d", cca.ResultCode)
+	}
+	if ccr.RequestedAction == charging_datatype.DIRECT_DEBITING &&
+		(ccr.CcRequestType == charging_datatype.INITIAL_REQUEST || ccr.CcRequestType == charging_datatype.UPDATE_REQUEST) &&
+		(cca.MultipleServicesCreditControl == nil || cca.MultipleServicesCreditControl.GrantedServiceUnit == nil) {
+		return nil, fmt.Errorf("ABMF did not return granted units")
+	}
+	return &cca, nil
 }
 
 func HandleCCA(abmfChan chan *diam.Message) diam.HandlerFunc {
